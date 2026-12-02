@@ -271,13 +271,14 @@ textarea.input-dark {
   -webkit-text-decoration-line: line-through !important;
 }
 
-/* タッチデバイスのみボタン・チェックボックスを44pxタップターゲットに拡大 */
+/* タッチデバイスのみスロット行のボタン・グリップを拡大 */
 @media (pointer: coarse) {
-  .slot-touch-target {
-    min-width: 2rem;
-    min-height: 2rem;
-    width: 2rem;
-    height: 2rem;
+  [data-slot-id] button,
+  [data-slot-id] span[data-grip] {
+    min-width: 2rem !important;
+    min-height: 2rem !important;
+    width: 2rem !important;
+    height: 2rem !important;
   }
 }
 
