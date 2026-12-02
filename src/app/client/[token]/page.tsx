@@ -2523,7 +2523,7 @@ export default function ClientPortal() {
                     onDragEnd={() => { setDragSlotId(null); setDragSlotFromDate(null); setDayDropTarget(null) }}
                     data-grip="1"
                     onContextMenu={e => e.preventDefault()}
-                    className="text-slate-400 text-base cursor-grab active:cursor-grabbing shrink-0 select-none touch-none w-7 h-7 flex items-center justify-center"
+                    className="slot-touch-target text-slate-500 text-sm cursor-grab active:cursor-grabbing shrink-0 select-none touch-none w-5 h-5 flex items-center justify-center leading-none"
                     style={{ WebkitUserSelect: 'none', userSelect: 'none', WebkitTouchCallout: 'none' } as React.CSSProperties}
                     onTouchStart={e => {
                       const t0 = e.touches[0]
