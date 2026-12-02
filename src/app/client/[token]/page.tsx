@@ -1725,6 +1725,8 @@ export default function ClientPortal() {
     // offset -1（先週）は常に含める（先週からのコピー機能のため）
     if (!extraOffsets.includes(-1)) extraOffsets.push(-1)
     setDisplayedOffsets([0, ...extraOffsets])
+    // 過去週はデフォルト折りたたみ
+    setCollapsedWeeks(cw => { const n = new Set(cw); extraOffsets.forEach(o => n.add(o)); return n })
     extraOffsets.forEach(off => loadWeek(off, false))
   }, [loadWeek])
 
@@ -1899,6 +1901,7 @@ export default function ClientPortal() {
       setLoadingMore(true)
       await Promise.all(toLoad.map(o => loadWeek(o, false)))
       setDisplayedOffsets(prev => Array.from(new Set([...prev, ...toLoad])))
+      setCollapsedWeeks(cw => { const n = new Set(cw); toLoad.forEach(o => n.add(o)); return n })
       setLoadingMore(false)
     }
     setTimeout(() => {
