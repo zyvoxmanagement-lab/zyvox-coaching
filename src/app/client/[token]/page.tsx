@@ -1358,6 +1358,7 @@ export default function ClientPortal() {
   const undoStack = useRef<{ date: string; slot: TimeSlot; index: number }[]>([])
   const redoStack = useRef<{ date: string; slot: TimeSlot; index: number }[]>([])
   const [undoCount, setUndoCount] = useState(0) // force re-render for disabled state
+  const [undoToast, setUndoToast] = useState<{ label: string; timer: ReturnType<typeof setTimeout> } | null>(null)
   const [mapRefreshKey, setMapRefreshKey] = useState(0)
   const [loading, setLoading] = useState(true)
   const [weekLoading, setWeekLoading] = useState(false)
@@ -1473,6 +1474,34 @@ export default function ClientPortal() {
   const [dayDropTarget, setDayDropTarget] = useState<string | null>(null)  // date string being hovered for cross-day copy
   const [slotDropTarget, setSlotDropTarget] = useState<{ id: string; pos: 'before' | 'after' } | null>(null)
   const [movingSlot, setMovingSlot] = useState<{ slotId: string; fromDate: string; weekDates: string[] } | null>(null)
+  // スマホ長押し別日ドラッグ
+  const touchLongPressRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const touchMovedRef = useRef(false)
+  const touchDragActiveRef = useRef<{ slotId: string; date: string } | null>(null)
+  const touchStartPosRef = useRef<{ x: number; y: number } | null>(null)
+  const touchDragTargetRef = useRef<string | null>(null)
+  const touchSlotDropRef = useRef<{ id: string; pos: 'before' | 'after' } | null>(null)
+  const [touchDragPos, setTouchDragPos] = useState<{ x: number; y: number } | null>(null)
+  const [touchDragLabel, setTouchDragLabel] = useState('')
+
+  // ドラッググリップ触れた瞬間からスクロール防止（non-passive）
+  useEffect(() => {
+    const onStart = (e: TouchEvent) => {
+      const el = e.target as HTMLElement
+      if (el?.dataset?.grip) e.preventDefault()
+    }
+    const onMove = (e: TouchEvent) => { if (touchDragActiveRef.current) e.preventDefault() }
+    // ドラッグ中のtouchendで合成clickが発生しないようにpreventDefault
+    const onEnd = (e: TouchEvent) => { if (touchDragActiveRef.current) e.preventDefault() }
+    document.addEventListener('touchstart', onStart, { passive: false })
+    document.addEventListener('touchmove', onMove, { passive: false })
+    document.addEventListener('touchend', onEnd, { passive: false })
+    return () => {
+      document.removeEventListener('touchstart', onStart)
+      document.removeEventListener('touchmove', onMove)
+      document.removeEventListener('touchend', onEnd)
+    }
+  }, [])
   const [dragTaskId, setDragTaskId] = useState<string | null>(null)
   const [taskDropTarget, setTaskDropTarget] = useState<{ id: string; pos: 'before' | 'after' } | null>(null)
   const [taskOrder, setTaskOrder] = useState<string[]>(() => {
@@ -1620,7 +1649,25 @@ export default function ClientPortal() {
     const slotMap: Record<string, TimeSlot[]> = {}
     d.daily_reports.forEach(r => {
       const parsed = parseMemo(r.slots ?? r.memo)
-      if (parsed.length > 0) slotMap[r.report_date] = parsed
+      if (parsed.length > 0) {
+        slotMap[r.report_date] = parsed
+      } else {
+        // DBが空でもlocalStorageにバックアップがあれば復元（誤削除対策）
+        try {
+          const backup = localStorage.getItem(`zv_slots_${token}_${r.report_date}`)
+          if (backup) {
+            const restored: TimeSlot[] = JSON.parse(backup)
+            if (restored.length > 0) {
+              slotMap[r.report_date] = restored
+              // DBにも書き戻し
+              fetch(`/api/client/${token}/memo`, {
+                method: 'POST', headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ date: r.report_date, memo: backup }),
+              })
+            }
+          }
+        } catch {}
+      }
     })
     slotsCache.current[offset] = slotMap
     weekDataCache.current[offset] = { week_start: d.week_start, daily_reports: d.daily_reports }
@@ -1864,20 +1911,34 @@ export default function ClientPortal() {
     setLoadingMore(true)
     const toLoad: number[] = []
     const [y, m] = yearMonth.split('-').map(Number)
-    const midMonth = new Date(y, m - 1, 15)
-    const anchor = new Date((data?.week_start ?? today) + 'T00:00:00')
-    const approxOffset = -Math.round((anchor.getTime() - midMonth.getTime()) / (7 * 24 * 60 * 60 * 1000))
-    // 対象月の日付を含む全週をロード（月をまたぐ週も含む）
-    for (let o = approxOffset + 5; o >= approxOffset - 7; o--) {
-      if (o === 0) continue
+    // カレンダーブロックの全日付（1日〜末日）を含む週を確実にロード
+    const lastDay = new Date(y, m, 0).getDate()
+    const checkDates = ['01', String(Math.floor(lastDay / 2)).padStart(2, '0'), String(lastDay).padStart(2, '0')]
+    const targetOffsets = new Set<number>()
+    for (const dd of checkDates) {
+      const dateStr = `${yearMonth}-${dd}`
+      const dateAnchor = new Date(dateStr + 'T00:00:00')
+      const currentAnchor = new Date((data?.week_start ?? today) + 'T00:00:00')
+      const approx = -Math.round((currentAnchor.getTime() - dateAnchor.getTime()) / (7 * 24 * 60 * 60 * 1000))
+      for (let o = approx + 1; o >= approx - 1; o--) {
+        if (o !== 0) targetOffsets.add(o)
+      }
+    }
+    const allMonthOffsets: number[] = []
+    for (const o of Array.from(targetOffsets)) {
       const ws = getAnchorDate(weekStartDay, o)
       const hasInMonth = ws.startsWith(yearMonth) || getWeekDates(ws).some(d => d.startsWith(yearMonth))
-      if (hasInMonth && !weekDataCache.current[o]) toLoad.push(o)
+      if (hasInMonth) {
+        allMonthOffsets.push(o)
+        if (!weekDataCache.current[o]) toLoad.push(o)
+      }
     }
     if (toLoad.length > 0) {
       await Promise.all(toLoad.map(o => loadWeek(o, false)))
-      setDisplayedOffsets(prev => Array.from(new Set([...prev, ...toLoad])))
-      setCollapsedWeeks(cw => { const n = new Set(cw); toLoad.forEach(o => n.add(o)); return n })
+    }
+    if (allMonthOffsets.length > 0 || toLoad.length > 0) {
+      setDisplayedOffsets(prev => Array.from(new Set([...prev, ...allMonthOffsets, ...toLoad])))
+      setCollapsedWeeks(cw => { const n = new Set(cw); allMonthOffsets.forEach(o => { if (o !== 0) n.add(o) }); return n })
     }
     setLoadingMore(false)
   }
@@ -1885,6 +1946,18 @@ export default function ClientPortal() {
   function flash(m: string) { setMsg(m); setTimeout(() => setMsg(''), 2500) }
 
   function saveSlots(date: string, updated: TimeSlot[]) {
+    // 保存前の状態を履歴に積む（最大20世代）→いつ消えても過去に遡れる
+    try {
+      const hKey = `zv_hist_${token}_${date}`
+      const prev = localStorage.getItem(`zv_slots_${token}_${date}`)
+      if (prev) {
+        const hist: { ts: number; d: string }[] = JSON.parse(localStorage.getItem(hKey) || '[]')
+        hist.unshift({ ts: Date.now(), d: prev })
+        hist.splice(20)
+        localStorage.setItem(hKey, JSON.stringify(hist))
+      }
+      localStorage.setItem(`zv_slots_${token}_${date}`, JSON.stringify(updated))
+    } catch {}
     if (memoSaveTimers.current[date]) clearTimeout(memoSaveTimers.current[date])
     memoSaveTimers.current[date] = setTimeout(async () => {
       await fetch(`/api/client/${token}/memo`, {
@@ -1895,16 +1968,19 @@ export default function ClientPortal() {
   }
 
   function reorderSlotArray(date: string, draggedId: string, targetId: string, before: boolean) {
-    const arr = [...(slots[date] ?? [])]
-    const dragIdx = arr.findIndex(s => s.id === draggedId)
-    if (dragIdx === -1) return
-    const [dragged] = arr.splice(dragIdx, 1)
-    const targetIdx = arr.findIndex(s => s.id === targetId)
-    if (targetIdx === -1) return
-    arr.splice(before ? targetIdx : targetIdx + 1, 0, dragged)
-    setSlots(s => ({ ...s, [date]: arr }))
-    const _off1 = dateToOffset(date); slotsCache.current[_off1] = { ...(slotsCache.current[_off1] ?? {}), [date]: arr }
-    saveSlots(date, arr)
+    // 最新stateを関数形式で読む（stale closure防止）
+    setSlots(prev => {
+      const arr = [...(prev[date] ?? [])]
+      const dragIdx = arr.findIndex(s => s.id === draggedId)
+      if (dragIdx === -1) return prev
+      const [dragged] = arr.splice(dragIdx, 1)
+      const targetIdx = arr.findIndex(s => s.id === targetId)
+      if (targetIdx === -1) return prev
+      arr.splice(before ? targetIdx : targetIdx + 1, 0, dragged)
+      const _off1 = dateToOffset(date); slotsCache.current[_off1] = { ...(slotsCache.current[_off1] ?? {}), [date]: arr }
+      saveSlots(date, arr)
+      return { ...prev, [date]: arr }
+    })
   }
 
   function reorderTasks(draggedId: string, targetId: string, before: boolean) {
@@ -1970,22 +2046,22 @@ export default function ClientPortal() {
     setSlots(s => ({ ...s, [date]: updated }))
     const _offX = dateToOffset(date); slotsCache.current[_offX] = { ...(slotsCache.current[_offX] ?? {}), [date]: updated }
     saveSlots(date, updated)
-    // task_id が紐づくclient_goalsも更新する
-    if (editingSlotDraft.task_id) {
-      const res = await fetch(`/api/client/${token}/manage-tasks`, {
-        method: 'PATCH', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ task_id: editingSlotDraft.task_id, content: editingSlotDraft.task_name, point_value: editingSlotDraft.point_value }),
-      })
-      if (res.ok) {
-        const updatedTask = await res.json()
-        setData(prev => prev ? {
-          ...prev,
-          client_goals: prev.client_goals.map(g => g.id === editingSlotDraft.task_id ? { ...g, ...updatedTask } : g)
-        } : prev)
-      }
-    }
     setEditingSlotId(null)
     setShowEditSlotSearch(false)
+    // task_id が紐づくclient_goalsもバックグラウンドで更新
+    if (editingSlotDraft.task_id) {
+      const taskId = editingSlotDraft.task_id
+      const draft = { ...editingSlotDraft }
+      fetch(`/api/client/${token}/manage-tasks`, {
+        method: 'PATCH', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ task_id: taskId, content: draft.task_name, point_value: draft.point_value }),
+      }).then(res => res.ok ? res.json() : null).then(updatedTask => {
+        if (updatedTask) setData(prev => prev ? {
+          ...prev,
+          client_goals: prev.client_goals.map(g => g.id === taskId ? { ...g, ...updatedTask } : g)
+        } : prev)
+      })
+    }
   }
 
   function removeSlot(date: string, slotId: string) {
@@ -1995,6 +2071,11 @@ export default function ClientPortal() {
     undoStack.current.push({ date, slot: arr[idx], index: idx })
     redoStack.current = []
     setUndoCount(n => n + 1)
+    const taskLabel = arr[idx].task_name ?? '?'
+    // 削除後5秒間「元に戻す」トーストを表示
+    if (undoToast) clearTimeout(undoToast.timer)
+    const t = setTimeout(() => setUndoToast(null), 5000)
+    setUndoToast({ label: taskLabel, timer: t })
     const updated = arr.filter(s => s.id !== slotId)
     setSlots(s => ({ ...s, [date]: updated }))
     const _offX = dateToOffset(date); slotsCache.current[_offX] = { ...(slotsCache.current[_offX] ?? {}), [date]: updated }
@@ -2030,8 +2111,15 @@ export default function ClientPortal() {
 
   async function toggleTask(taskId: string, slotId: string, date: string, pointValue: number) {
     const key = ck(slotId, date)
-    const newVal = !completions[key]
+    const offset = dateToOffset(date)
+    const currentVal = (offset !== null && offset !== 0 && completionsCache.current[offset])
+      ? (completionsCache.current[offset][key] ?? false)
+      : (completions[key] ?? false)
+    const newVal = !currentVal
     setCompletions(c => ({ ...c, [key]: newVal }))
+    if (offset !== null && offset !== 0 && completionsCache.current[offset]) {
+      completionsCache.current[offset] = { ...completionsCache.current[offset], [key]: newVal }
+    }
     setScore(s => Math.max(0, newVal ? s + pointValue : s - pointValue))
     setToggling(key)
     const res = await fetch(`/api/client/${token}/tasks`, {
@@ -2274,8 +2362,13 @@ export default function ClientPortal() {
     const d = new Date(date)
     const q = quickAdd[date] ?? { time: '', search: '', task_id: '', task_name: '', point_value: 0 }
     const filteredForDate = getOrderedTasks().filter(t => q.search === '' || t.content.toLowerCase().includes(q.search.toLowerCase()))
+    const handleCrossDayDrop = (fromDate: string, slotId: string, toDate: string) => {
+      const srcSlot = (slots[fromDate] ?? []).find(s => s.id === slotId)
+      if (srcSlot) copySingleSlot(srcSlot, toDate)
+      setDragSlotId(null); setDragSlotFromDate(null); setDayDropTarget(null)
+    }
     return (
-      <div key={date}>
+      <div key={date} data-day-date={date}>
         <div
           className={`flex items-center gap-1.5 px-2 py-1.5 transition-colors hover:bg-slate-800/30 ${isToday ? 'bg-gold-500/5' : ''} ${dayDropTarget === date ? 'bg-gold-500/10 ring-1 ring-inset ring-gold-500/40' : ''}`}
           onDragOver={e => { if (dragSlotId && dragSlotFromDate && dragSlotFromDate !== date) { e.preventDefault(); setDayDropTarget(date) } }}
@@ -2283,9 +2376,7 @@ export default function ClientPortal() {
           onDrop={e => {
             e.preventDefault()
             if (!dragSlotId || !dragSlotFromDate || dragSlotFromDate === date) return
-            const srcSlot = (slots[dragSlotFromDate] ?? []).find(s => s.id === dragSlotId)
-            if (srcSlot) copySingleSlot(srcSlot, date)
-            setDragSlotId(null); setDragSlotFromDate(null); setDayDropTarget(null)
+            handleCrossDayDrop(dragSlotFromDate, dragSlotId, date)
           }}
         >
           <button
@@ -2328,7 +2419,15 @@ export default function ClientPortal() {
           </div>
         </div>
         {isExpanded && (
-          <div className="theme-bg-sub px-3 pt-1.5 pb-2 space-y-0.5" onClick={e => e.stopPropagation()}>
+          <div className="theme-bg-sub px-3 pt-1.5 pb-2 space-y-0.5" onClick={e => e.stopPropagation()}
+            onDragOver={e => { if (dragSlotId && dragSlotFromDate && dragSlotFromDate !== date) { e.preventDefault(); setDayDropTarget(date) } }}
+            onDragLeave={e => { if (!(e.currentTarget as HTMLElement).contains(e.relatedTarget as Node)) setDayDropTarget(null) }}
+            onDrop={e => {
+              e.preventDefault(); e.stopPropagation()
+              if (!dragSlotId || !dragSlotFromDate || dragSlotFromDate === date) return
+              handleCrossDayDrop(dragSlotFromDate, dragSlotId, date)
+            }}
+          >
             {daySlots.map(slot => {
               const done = !!_completions[ck(slot.id, date)]
               const isLoad = toggling === ck(slot.id, date)
@@ -2341,6 +2440,7 @@ export default function ClientPortal() {
                       <input type="text" value={editingSlotDraft.time}
                         onChange={e => setEditingSlotDraft(d => ({ ...d, time: e.target.value }))}
                         onKeyDown={e => { if (e.key === 'Enter' && !e.nativeEvent.isComposing) commitEditSlot(date) }}
+                        ref={el => { if (el) { el.focus(); el.select() } }}
                         className="input-dark w-20 shrink-0 px-2 py-1 rounded-lg text-xs font-mono text-center" placeholder="8-10" />
                       <div className="flex-1 relative">
                         <input type="text" value={editingSlotDraft.task_name || editSlotSearch}
@@ -2382,10 +2482,38 @@ export default function ClientPortal() {
               }
               const slotDropHere = slotDropTarget?.id === slot.id ? slotDropTarget.pos : null
               return (
-                <div key={slot.id} data-drag-id={slot.id}
-                  onDragOver={e => { if (dragSlotId === slot.id) return; e.preventDefault(); e.stopPropagation(); const r = (e.currentTarget as HTMLElement).getBoundingClientRect(); setSlotDropTarget({ id: slot.id, pos: e.clientY < r.top + r.height / 2 ? 'before' : 'after' }) }}
-                  onDragLeave={() => setSlotDropTarget(null)}
-                  onDrop={e => { e.preventDefault(); e.stopPropagation(); if (dragSlotId && slotDropHere) { reorderSlotArray(date, dragSlotId, slot.id, slotDropHere === 'before'); setDragSlotId(null); setSlotDropTarget(null) } }}
+                <div key={slot.id} data-drag-id={slot.id} data-slot-id={slot.id} data-slot-date={date}
+                  onDragOver={e => {
+                    if (dragSlotId === slot.id) return
+                    e.preventDefault(); e.stopPropagation()
+                    const r = (e.currentTarget as HTMLElement).getBoundingClientRect()
+                    const pos = e.clientY < r.top + r.height / 2 ? 'before' : 'after'
+                    setSlotDropTarget({ id: slot.id, pos })
+                    if (dragSlotFromDate && dragSlotFromDate !== date) setDayDropTarget(date)
+                  }}
+                  onDragLeave={e => { if (!(e.currentTarget as HTMLElement).contains(e.relatedTarget as Node)) setSlotDropTarget(null) }}
+                  onDrop={e => {
+                    e.preventDefault(); e.stopPropagation()
+                    if (!dragSlotId) return
+                    if (dragSlotFromDate && dragSlotFromDate !== date) {
+                      // クロスデイ：指定位置に挿入
+                      const srcSlot = (slots[dragSlotFromDate] ?? []).find(s => s.id === dragSlotId)
+                      if (srcSlot && slotDropHere) {
+                        const newSlot = { ...srcSlot, id: genId() }
+                        const arr = [...(slots[date] ?? [])]
+                        const idx = arr.findIndex(s => s.id === slot.id)
+                        const insertAt = slotDropHere === 'before' ? idx : idx + 1
+                        arr.splice(insertAt, 0, newSlot)
+                        setSlots(s => ({ ...s, [date]: arr }))
+                        const _off = dateToOffset(date); slotsCache.current[_off] = { ...(slotsCache.current[_off] ?? {}), [date]: arr }
+                        saveSlots(date, arr)
+                      }
+                      setDragSlotId(null); setDragSlotFromDate(null); setDayDropTarget(null); setSlotDropTarget(null)
+                    } else if (slotDropHere) {
+                      reorderSlotArray(date, dragSlotId, slot.id, slotDropHere === 'before')
+                      setDragSlotId(null); setSlotDropTarget(null)
+                    }
+                  }}
                   onDragEnd={() => { setDragSlotId(null); setSlotDropTarget(null) }}
                   className={`relative flex items-center gap-1.5 rounded-lg px-2 py-0.5 border transition-colors ${done ? 'bg-emerald-500/5 border-emerald-500/20' : 'bg-slate-800/30 border-slate-700/30'} ${dragSlotId === slot.id ? 'opacity-40' : ''}`}
                 >
@@ -2393,25 +2521,91 @@ export default function ClientPortal() {
                   {slotDropHere === 'after' && <div className="absolute bottom-0 left-0 right-0 h-0.5 bg-gold-400 pointer-events-none rounded" />}
                   <span draggable onDragStart={e => { e.stopPropagation(); setDragSlotId(slot.id); setDragSlotFromDate(date) }}
                     onDragEnd={() => { setDragSlotId(null); setDragSlotFromDate(null); setDayDropTarget(null) }}
-                    className="text-slate-500 text-sm cursor-grab active:cursor-grabbing shrink-0 select-none leading-none"
-                    {...makeTouchHandlers(slot.id, setDragSlotId, setSlotDropTarget, (from, to, before) => reorderSlotArray(date, from, to, before))}>⠿</span>
+                    data-grip="1"
+                    onContextMenu={e => e.preventDefault()}
+                    className="text-slate-400 text-base cursor-grab active:cursor-grabbing shrink-0 select-none touch-none w-7 h-7 flex items-center justify-center"
+                    style={{ WebkitUserSelect: 'none', userSelect: 'none', WebkitTouchCallout: 'none' } as React.CSSProperties}
+                    onTouchStart={e => {
+                      const t0 = e.touches[0]
+                      const startX = t0.clientX, startY = t0.clientY
+                      touchStartPosRef.current = { x: startX, y: startY }
+                      touchMovedRef.current = false
+                      touchDragTargetRef.current = null
+                      touchLongPressRef.current = setTimeout(() => {
+                        if (!touchMovedRef.current) {
+                          touchDragActiveRef.current = { slotId: slot.id, date }
+                          const taskName = data.client_goals.find(g => g.id === slot.task_id)?.content ?? slot.task_name
+                          setTouchDragLabel(taskName)
+                          setTouchDragPos({ x: startX, y: startY })
+                          setDayDropTarget(null)
+                        }
+                      }, 500)
+                    }}
+                    onTouchMove={e => {
+                      const t = e.touches[0]
+                      if (!touchDragActiveRef.current) {
+                        const sp = touchStartPosRef.current
+                        if (sp && Math.hypot(t.clientX - sp.x, t.clientY - sp.y) > 8) {
+                          touchMovedRef.current = true
+                          if (touchLongPressRef.current) { clearTimeout(touchLongPressRef.current); touchLongPressRef.current = null }
+                        }
+                        return
+                      }
+                      e.preventDefault()
+                      setTouchDragPos({ x: t.clientX, y: t.clientY })
+                      const el = document.elementFromPoint(t.clientX, t.clientY)
+                      const dayEl = el?.closest('[data-day-date]') as HTMLElement | null
+                      const targetDate = dayEl?.dataset.dayDate ?? null
+                      const resolved = targetDate && targetDate !== date ? targetDate : null
+                      touchDragTargetRef.current = resolved
+                      setDayDropTarget(resolved)
+                      // 同日内スロット位置検出
+                      const slotEl = el?.closest('[data-slot-id]') as HTMLElement | null
+                      const slotId = slotEl?.dataset.slotId ?? null
+                      const slotDate = slotEl?.dataset.slotDate ?? null
+                      if (!resolved && slotId && slotDate === date && slotId !== slot.id) {
+                        const r = slotEl!.getBoundingClientRect()
+                        const pos = t.clientY < r.top + r.height / 2 ? 'before' : 'after'
+                        touchSlotDropRef.current = { id: slotId, pos }
+                        setSlotDropTarget({ id: slotId, pos })
+                      } else {
+                        touchSlotDropRef.current = null
+                        if (!resolved) setSlotDropTarget(null)
+                      }
+                    }}
+                    onTouchEnd={e => {
+                      if (touchLongPressRef.current) { clearTimeout(touchLongPressRef.current); touchLongPressRef.current = null }
+                      if (!touchDragActiveRef.current) return
+                      const { slotId: srcId, date: srcDate } = touchDragActiveRef.current
+                      touchDragActiveRef.current = null
+                      setTouchDragPos(null)
+                      setTouchDragLabel('')
+                      const tgt = touchDragTargetRef.current
+                      const slotTgt = touchSlotDropRef.current
+                      touchDragTargetRef.current = null
+                      touchSlotDropRef.current = null
+                      setSlotDropTarget(null)
+                      if (tgt && tgt !== srcDate) {
+                        handleCrossDayDrop(srcDate, srcId, tgt)
+                      } else if (slotTgt && srcDate === date) {
+                        reorderSlotArray(srcDate, srcId, slotTgt.id, slotTgt.pos === 'before')
+                        setDayDropTarget(null)
+                      } else {
+                        setDayDropTarget(null)
+                      }
+                    }}
+                  >⠿</span>
                   <button onClick={() => toggleTask(slot.task_id, slot.id, date, slot.point_value)}
-                    className={`w-5 h-5 rounded-md border flex items-center justify-center shrink-0 transition-all active:scale-90 disabled:opacity-40 ${done ? 'bg-emerald-500 border-emerald-500' : 'border-slate-600'}`}>
+                    className={`slot-touch-target w-5 h-5 rounded-md border flex items-center justify-center shrink-0 transition-all active:scale-90 disabled:opacity-40 ${done ? 'bg-emerald-500 border-emerald-500' : 'border-slate-600'}`}>
                     {isLoad ? <span className="text-[6px] text-slate-500">…</span> : done ? <span className="text-white text-[8px] font-bold">✓</span> : null}
                   </button>
                   <button onClick={() => startEditSlot(slot)} className={`text-[10px] font-mono shrink-0 min-w-[32px] text-left hover:text-gold-400 transition-colors ${done ? 'text-emerald-400/50' : 'text-slate-500'}`}>{slot.time || '—'}</button>
-                  <button onClick={() => startEditSlot(slot)} className="shrink-0 text-xs text-left">
-                    <span className={done ? 'line-through text-slate-500' : 'text-slate-200'}>{data.client_goals.find(g => g.id === slot.task_id)?.content ?? slot.task_name}</span>
+                  <button onClick={() => startEditSlot(slot)} className="shrink-0 text-xs text-left flex-1 min-w-0">
+                    <span className={`truncate block ${done ? 'line-through text-slate-500' : 'text-slate-200'}`}>{data.client_goals.find(g => g.id === slot.task_id)?.content ?? slot.task_name}</span>
                   </button>
-                  <input type="text" value={slotMemos[slot.id] !== undefined ? slotMemos[slot.id] : (slot.task_memo ?? '')}
-                    onChange={e => setSlotMemos(m => ({ ...m, [slot.id]: e.target.value }))}
-                    onBlur={e => updateSlotMemo(date, slot.id, e.target.value)}
-                    onClick={e => e.stopPropagation()}
-                    className="flex-1 min-w-0 bg-transparent border-none outline-none text-[10px] text-slate-500 placeholder-slate-700"
-                    placeholder={T.memoPlaceholder} />
                   <span className="text-[10px] text-gold-400/60 shrink-0">+{slot.point_value}</span>
-                  <button onClick={e => { e.stopPropagation(); const off = dateToOffset(date); const ws = weekDataCache.current[off]?.week_start ?? data.week_start; setMovingSlot({ slotId: slot.id, fromDate: date, weekDates: getWeekDates(ws) }) }} className="text-slate-700 hover:text-blue-400 text-[10px] shrink-0 w-5 h-5 flex items-center justify-center transition-colors" title="別の日に移動">↗</button>
-                  <button onClick={() => removeSlot(date, slot.id)} className="text-slate-700 hover:text-red-400 text-[10px] shrink-0 w-5 h-5 flex items-center justify-center transition-colors">✕</button>
+                  <button onClick={e => { e.stopPropagation(); copySingleSlot(slot, today) }} className="slot-touch-target text-slate-700 hover:text-blue-400 text-[10px] shrink-0 w-5 h-5 flex items-center justify-center transition-colors" title="今日にコピー">+</button>
+                  <button onClick={() => removeSlot(date, slot.id)} className="slot-touch-target text-slate-700 hover:text-red-400 text-[10px] shrink-0 w-5 h-5 flex items-center justify-center transition-colors">✕</button>
                 </div>
               )
             })}
@@ -2600,10 +2794,6 @@ export default function ClientPortal() {
       <header className="sticky top-0 z-50 border-b theme-border-nav theme-bg-header backdrop-blur-md">
         <div className="max-w-3xl mx-auto px-4 h-14 flex items-center justify-between">
           <div className="flex items-center gap-1.5">
-            <button onClick={undoRemoveSlot} disabled={undoStack.current.length === 0}
-              className="w-7 h-7 flex items-center justify-center rounded text-slate-400 hover:text-white disabled:opacity-20 disabled:pointer-events-none text-base leading-none transition-colors" title="元に戻す">‹</button>
-            <button onClick={redoRemoveSlot} disabled={redoStack.current.length === 0}
-              className="w-7 h-7 flex items-center justify-center rounded text-slate-400 hover:text-white disabled:opacity-20 disabled:pointer-events-none text-base leading-none transition-colors" title="やり直し">›</button>
             <span className="text-lg font-bold tracking-widest gold-gradient">Leveling</span>
           </div>
           <div className="flex items-center gap-2">
@@ -2775,8 +2965,9 @@ export default function ClientPortal() {
               const monthOffsets = displayedOffsets.filter(o => {
                 const ws = o === 0 ? (data?.week_start ?? '') : (weekDataCache.current[o]?.week_start ?? '')
                 if (!ws) return false
-                // 週の開始日の月で判定（月末週は翌月に跨いでも開始月に帰属）
-                return ws.slice(0, 7) === viewMonth
+                // week_startが対象月 OR 週内に対象月の日付が含まれる（月初跨ぎ週対応）
+                if (ws.slice(0, 7) === viewMonth) return true
+                return getWeekDates(ws).some(d => d.startsWith(viewMonth))
               }).sort((a, b) => b - a)
 
               // 今週カード（offset=0）は常に最上部で別出し
@@ -2887,7 +3078,7 @@ export default function ClientPortal() {
                             </div>
                           </div>
                           {(() => {
-                            const prevWs0 = (() => { const d = new Date(ws0 + 'T00:00:00'); d.setDate(d.getDate() - 7); return d.toISOString().slice(0, 10) })()
+                            const prevWs0 = (() => { const d = new Date(ws0 + 'T00:00:00'); d.setDate(d.getDate() - 7); return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}` })()
                             const goalVal = weeklyGoalTexts[ws0] !== undefined ? weeklyGoalTexts[ws0] : (weeklyGoalTexts[prevWs0] ?? '')
                             return <RichEditor value={goalVal} multiline onChange={v => {
                               setWeeklyGoalTexts(p => ({ ...p, [ws0]: v }))
@@ -3028,6 +3219,7 @@ export default function ClientPortal() {
                   {(() => {
                     const lastDayNum = parseInt(lastDayOfViewMonth.slice(8, 10))
                     const calWeekDefs = [[1,7],[8,14],[15,21],[22,lastDayNum]]
+                    let displayWeekNum = 0
                     return calWeekDefs.map(([startD, endD], weekIdx) => {
                       const weekNum = weekIdx + 1
                       const wDates: string[] = []
@@ -3037,12 +3229,6 @@ export default function ClientPortal() {
                       const collapseKey = -(weekIdx + 1) * 1000
                       const isWeekCollapsed = collapsedWeeks.has(collapseKey)
 
-                      // 今週と過半数の日が重複するブロックは非表示（今週カードで扱う）
-                      const currentWeekDates = data?.week_start ? getWeekDates(data.week_start) : []
-                      const overlapCount = wDates.filter(d => currentWeekDates.includes(d)).length
-                      const isCurrentWeekBlock = overlapCount > wDates.length / 2
-                      if (isCurrentWeekBlock) return null
-
                       // 週次ゴール・メモ用ws：初日のweek_startを数学計算（キャッシュ不要・確定的）
                       const primaryWs = (() => {
                         const d = new Date(wDates[0] + 'T00:00:00')
@@ -3050,6 +3236,9 @@ export default function ClientPortal() {
                         d.setDate(d.getDate() - diff)
                         return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`
                       })()
+
+                      // 今週カードと同じweek_startのブロックは非表示（今週カードで表示済み）
+                      if (primaryWs === data?.week_start) return null
 
                       const weekPts = wDates.reduce((sum, date) => {
                         const dOff = getOffsetForDate(date)
@@ -3230,6 +3419,25 @@ export default function ClientPortal() {
 
         {/* ======= HISTORY ======= */}
       </main>
+
+      {/* タッチドラッグ中のゴーストラベル */}
+      {touchDragPos && (
+        <div className="fixed z-[100] pointer-events-none select-none px-3 py-1.5 rounded-lg bg-slate-800/90 border border-gold-500/50 text-xs text-gold-300 shadow-xl"
+          style={{ left: touchDragPos.x + 12, top: touchDragPos.y - 20, transform: 'translateY(-100%)' }}>
+          {touchDragLabel}
+        </div>
+      )}
+
+      {undoToast && (
+        <div className="fixed bottom-20 left-1/2 -translate-x-1/2 z-[200] flex items-center gap-3 px-4 py-2.5 rounded-xl bg-slate-800 border border-slate-600 shadow-2xl text-xs text-slate-300 whitespace-nowrap">
+          <span>「{undoToast.label}」を削除</span>
+          <button
+            onClick={() => { undoRemoveSlot(); clearTimeout(undoToast.timer); setUndoToast(null) }}
+            className="text-gold-400 font-bold hover:text-gold-300 transition-colors px-2 py-0.5 rounded border border-gold-500/40 hover:bg-gold-500/10">
+            元に戻す
+          </button>
+        </div>
+      )}
 
       <nav className="fixed bottom-0 left-0 right-0 border-t theme-border-nav theme-bg-header backdrop-blur-md z-50">
         <div className="max-w-3xl mx-auto flex">
