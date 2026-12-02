@@ -2596,7 +2596,7 @@ export default function ClientPortal() {
                     }}
                   >⠿</span>
                   <button onClick={() => toggleTask(slot.task_id, slot.id, date, slot.point_value)}
-                    className={`w-5 h-5 rounded-md border flex items-center justify-center shrink-0 transition-all active:scale-90 disabled:opacity-40 ${done ? 'bg-emerald-500 border-emerald-500' : 'border-slate-600'}`}>
+                    className={`w-4 h-4 rounded border flex items-center justify-center shrink-0 transition-all active:scale-90 disabled:opacity-40 ${done ? 'bg-emerald-500 border-emerald-500' : 'border-slate-600'}`}>
                     {isLoad ? <span className="text-[6px] text-slate-500">…</span> : done ? <span className="text-white text-[8px] font-bold">✓</span> : null}
                   </button>
                   <button onClick={() => startEditSlot(slot)} className={`text-[10px] font-mono shrink-0 min-w-[32px] text-left hover:text-gold-400 transition-colors ${done ? 'text-emerald-400/50' : 'text-slate-500'}`}>{slot.time || '—'}</button>
@@ -2604,8 +2604,8 @@ export default function ClientPortal() {
                     <span className={`truncate block ${done ? 'line-through text-slate-500' : 'text-slate-200'}`}>{data.client_goals.find(g => g.id === slot.task_id)?.content ?? slot.task_name}</span>
                   </button>
                   <span className="text-[10px] text-gold-400/60 shrink-0">+{slot.point_value}</span>
-                  <button onClick={e => { e.stopPropagation(); copySingleSlot(slot, today) }} className="text-slate-700 hover:text-blue-400 text-[10px] shrink-0 w-5 h-5 flex items-center justify-center transition-colors" title="今日にコピー">+</button>
-                  <button onClick={() => removeSlot(date, slot.id)} className="text-slate-700 hover:text-red-400 text-[10px] shrink-0 w-5 h-5 flex items-center justify-center transition-colors">✕</button>
+                  <button onClick={e => { e.stopPropagation(); copySingleSlot(slot, today) }} className="text-slate-700 hover:text-blue-400 text-[10px] shrink-0 w-4 h-4 flex items-center justify-center transition-colors" title="今日にコピー">+</button>
+                  <button onClick={() => removeSlot(date, slot.id)} className="text-slate-700 hover:text-red-400 text-[10px] shrink-0 w-4 h-4 flex items-center justify-center transition-colors">✕</button>
                 </div>
               )
             })}
