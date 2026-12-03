@@ -271,14 +271,16 @@ textarea.input-dark {
   -webkit-text-decoration-line: line-through !important;
 }
 
-/* タッチデバイスのみスロット行のボタン・グリップを拡大 */
+/* タッチデバイスのみグリップを拡大（チェックボックスは変更しない） */
 @media (pointer: coarse) {
-  [data-slot-id] button,
   [data-slot-id] span[data-grip] {
-    min-width: 2rem !important;
-    min-height: 2rem !important;
-    width: 2rem !important;
-    height: 2rem !important;
+    display: inline-flex !important;
+    align-items: center !important;
+    justify-content: center !important;
+    min-width: 2.5rem !important;
+    min-height: 2.5rem !important;
+    width: 2.5rem !important;
+    height: 2.5rem !important;
   }
 }
 
