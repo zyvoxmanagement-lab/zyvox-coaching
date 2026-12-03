@@ -1438,6 +1438,12 @@ export default function ClientPortal() {
   // スロット編集
   const [editingSlotId, setEditingSlotId] = useState<string | null>(null)
   const [copyingSlotId, setCopyingSlotId] = useState<string | null>(null)
+  useEffect(() => {
+    if (editingSlotId) {
+      const t = setTimeout(() => { editTimeInputRef.current?.focus(); editTimeInputRef.current?.select() }, 0)
+      return () => clearTimeout(t)
+    }
+  }, [editingSlotId])
   const [editingSlotDraft, setEditingSlotDraft] = useState<{ time: string; task_id: string; task_name: string; point_value: number }>({ time: '', task_id: '', task_name: '', point_value: 0 })
   const [editSlotSearch, setEditSlotSearch] = useState('')
   const [showEditSlotSearch, setShowEditSlotSearch] = useState(false)
@@ -1481,6 +1487,7 @@ export default function ClientPortal() {
   const touchStartPosRef = useRef<{ x: number; y: number } | null>(null)
   const touchDragTargetRef = useRef<string | null>(null)
   const touchSlotDropRef = useRef<{ id: string; pos: 'before' | 'after' } | null>(null)
+  const editTimeInputRef = useRef<HTMLInputElement>(null)
   const [touchDragPos, setTouchDragPos] = useState<{ x: number; y: number } | null>(null)
   const [touchDragLabel, setTouchDragLabel] = useState('')
 
@@ -2443,7 +2450,7 @@ export default function ClientPortal() {
                       <input type="text" value={editingSlotDraft.time}
                         onChange={e => setEditingSlotDraft(d => ({ ...d, time: e.target.value }))}
                         onKeyDown={e => { if (e.key === 'Enter' && !e.nativeEvent.isComposing) commitEditSlot(date) }}
-                        ref={el => { if (el && !el.dataset.didFocus) { el.dataset.didFocus = '1'; el.focus(); el.select() } }}
+                        ref={editTimeInputRef}
                         className="input-dark w-20 shrink-0 px-2 py-1 rounded-lg text-xs font-mono text-center" placeholder="8-10" />
                       <div className="flex-1 relative">
                         <input type="text" value={editingSlotDraft.task_name || editSlotSearch}
@@ -2603,9 +2610,15 @@ export default function ClientPortal() {
                     {isLoad ? <span className="text-[6px] text-slate-500">…</span> : done ? <span className="text-white text-[8px] font-bold">✓</span> : null}
                   </button>
                   <button onClick={() => startEditSlot(slot)} className={`text-[10px] font-mono shrink-0 min-w-[32px] text-left hover:text-gold-400 transition-colors ${done ? 'text-emerald-400/50' : 'text-slate-500'}`}>{slot.time || '—'}</button>
-                  <button onClick={() => startEditSlot(slot)} className="shrink-0 text-xs text-left flex-1 min-w-0">
-                    <span className={`truncate block ${done ? 'line-through text-slate-500' : 'text-slate-200'}`}>{data.client_goals.find(g => g.id === slot.task_id)?.content ?? slot.task_name}</span>
+                  <button onClick={() => startEditSlot(slot)} className="shrink-0 text-xs text-left">
+                    <span className={done ? 'line-through text-slate-500' : 'text-slate-200'}>{data.client_goals.find(g => g.id === slot.task_id)?.content ?? slot.task_name}</span>
                   </button>
+                  <input type="text" value={slotMemos[slot.id] !== undefined ? slotMemos[slot.id] : (slot.task_memo ?? '')}
+                    onChange={e => setSlotMemos(m => ({ ...m, [slot.id]: e.target.value }))}
+                    onBlur={e => updateSlotMemo(date, slot.id, e.target.value)}
+                    onClick={e => e.stopPropagation()}
+                    className="flex-1 min-w-0 bg-transparent border-none outline-none text-[10px] text-slate-500 placeholder-slate-700"
+                    placeholder={T.memoPlaceholder} />
                   <span className="text-[10px] text-gold-400/60 shrink-0">+{slot.point_value}</span>
                   <button onClick={e => { e.stopPropagation(); copySingleSlot(slot, today) }} className="text-slate-700 hover:text-blue-400 text-[10px] shrink-0 w-4 h-4 flex items-center justify-center transition-colors" title="今日にコピー">+</button>
                   <button onClick={() => removeSlot(date, slot.id)} className="text-slate-700 hover:text-red-400 text-[10px] shrink-0 w-4 h-4 flex items-center justify-center transition-colors">✕</button>
