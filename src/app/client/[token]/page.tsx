@@ -2443,7 +2443,7 @@ export default function ClientPortal() {
                       <input type="text" value={editingSlotDraft.time}
                         onChange={e => setEditingSlotDraft(d => ({ ...d, time: e.target.value }))}
                         onKeyDown={e => { if (e.key === 'Enter' && !e.nativeEvent.isComposing) commitEditSlot(date) }}
-                        ref={el => { if (el) { el.focus(); el.select() } }}
+                        ref={el => { if (el && !el.dataset.didFocus) { el.dataset.didFocus = '1'; el.focus(); el.select() } }}
                         className="input-dark w-20 shrink-0 px-2 py-1 rounded-lg text-xs font-mono text-center" placeholder="8-10" />
                       <div className="flex-1 relative">
                         <input type="text" value={editingSlotDraft.task_name || editSlotSearch}
